@@ -1,0 +1,54 @@
+interfaces {
+    ethernet eth0 {
+        address dhcp
+        description WAN
+    }
+    ethernet eth1 {
+        address 192.168.1.1/24
+    }
+    loopback lo {
+    }
+}
+service {
+    snmp {
+        community s3cr3tcomm {
+            authorization ro
+        }
+        contact noc@example.com
+    }
+    ssh {
+        port 22
+    }
+}
+system {
+    host-name edge1
+    login {
+        user ubnt {
+            authentication {
+                encrypted-password $6$abcdefgh$IJKLMNOPQRSTUVWXYZ
+                plaintext-password ""
+            }
+            level admin
+        }
+    }
+    radius-server 10.0.0.5 {
+        port 1812
+        secret radiuskey
+    }
+}
+vpn {
+    ipsec {
+        site-to-site {
+            peer 203.0.113.1 {
+                authentication {
+                    mode pre-shared-secret
+                    pre-shared-secret "my psk value"
+                }
+            }
+        }
+    }
+}
+
+/* Warning: Do not remove the following line. */
+/* === vyatta-config-version: "config-management@1:system@5:ubnt-pptp@1" === */
+/* Release version: v3.0.0.5792629.250401.0846 */

@@ -33,6 +33,7 @@ from netmiko import SCPConn
 
 # NAPALM base
 import napalm.base.constants as C
+import napalm.base.helpers
 from napalm.base.base import NetworkDriver
 from napalm.base.exceptions import ConnectionException, MergeConfigException, \
                                    ReplaceConfigException, CommitError, \
@@ -50,7 +51,16 @@ class EdgeOSDriver(NetworkDriver):
     _BACKUP_FILENAME = "/var/tmp/backup_running.conf"
     _BOOT_FILENAME = "/config/config.boot"
 
+    # Regexes applied (re.M) by get_config(sanitized=True). They match a
+    # leaf line in curly-brace config, e.g. "encrypted-password $6$...".
+    _SANITIZE_FILTERS = {
+        r"^(\s*\S*(?:password|secret|pre-shared-key|private-key|md5-key)) .+$":
+            r"\1 <removed>",
+        r"^(\s*community) \S+ {$": r"\1 <removed> {",
+    }
+
     def __init__(self, hostname, username, password, timeout=60, optional_args=None):
+        self.platform = "edgeos"
         self.hostname = hostname
         self.username = username
         self.password = password
@@ -225,7 +235,10 @@ class EdgeOSDriver(NetworkDriver):
         if match:
             return ""
         else:
-            diff = ''.join(output_compare.splitlines(True)[1:-1])
+            # Drop the command echo and prompt, then the bare '[edit]' lines
+            # configure mode prints; '[edit <path>]' context headers stay.
+            diff = ''.join(line for line in output_compare.splitlines(True)[1:-1]
+                           if line.strip() != "[edit]")
             return diff
 
     def commit_config(self, message=""):
@@ -257,6 +270,62 @@ class EdgeOSDriver(NetworkDriver):
             else:
                 self.device.send_config_set(['commit', 'save'])
                 self._return_to_operational_mode()
+
+    def get_config(self, retrieve="all", full=False, sanitized=False, format="text"):
+        """
+        Return the running, startup and candidate configurations.
+
+        - running: the active configuration.
+        - startup: the saved boot file (/config/config.boot).
+        - candidate: the working configuration of the current session,
+          including uncommitted changes loaded with load_*_candidate. With
+          nothing pending it is the same as running.
+
+        All three are in EdgeOS's native curly-brace format. 'full' is
+        accepted for API compatibility and ignored.
+
+        'show configuration' masks SSH public keys as '****', so a backup
+        taken from it can't be restored. 'cli-shell-api showCfg' prints the
+        same format unmasked, and like 'cat' it is a plain shell command that
+        works the same in operational and configure mode, so pending changes
+        are never dropped by switching modes.
+        """
+        if format != "text":
+            raise NotImplementedError(
+                "Only the 'text' config format is supported on this platform")
+
+        configs = {"running": "", "startup": "", "candidate": ""}
+
+        if retrieve in ("all", "running"):
+            configs["running"] = self._strip_edit_lines(self.device.send_command(
+                "cli-shell-api showCfg --show-active-only"))
+
+        if retrieve in ("all", "startup"):
+            configs["startup"] = self._strip_edit_lines(
+                self.device.send_command("cat " + self._BOOT_FILENAME))
+
+        if retrieve in ("all", "candidate"):
+            if self.device.check_config_mode():
+                configs["candidate"] = self._strip_edit_lines(self.device.send_command(
+                    "cli-shell-api showCfg --show-working-only"))
+            elif configs["running"]:
+                configs["candidate"] = configs["running"]
+            else:
+                # Outside configure mode there are no uncommitted changes.
+                configs["candidate"] = self._strip_edit_lines(self.device.send_command(
+                    "cli-shell-api showCfg --show-active-only"))
+
+        if sanitized:
+            configs = napalm.base.helpers.sanitize_configs(
+                configs, self._SANITIZE_FILTERS)
+
+        return configs
+
+    @staticmethod
+    def _strip_edit_lines(output):
+        """Drop the '[edit]' lines configure mode prints around output."""
+        return "\n".join(line for line in output.splitlines()
+                         if line.strip() != "[edit]").strip("\n") + "\n"
 
     def get_environment(self):
         """

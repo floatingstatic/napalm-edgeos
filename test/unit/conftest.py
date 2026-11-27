@@ -51,6 +51,9 @@ class PatchedEdgeOSDriver(edgeos.EdgeOSDriver):
 class FakeEdgeOSDevice(BaseTestDouble):
     """EdgeOS device test double."""
 
+    def check_config_mode(self, *args, **kwargs):
+        return False
+
     def send_command(self, command, **kwargs):
         filename = '{}.text'.format(self.sanitize_text(command))
         full_path = self.find_file(filename)

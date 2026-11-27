@@ -63,6 +63,15 @@ def test_compare_keeps_pending_changes_in_config_mode(driver):
     assert driver.device.in_config is True
 
 
+def test_compare_drops_bare_edit_lines(driver):
+    """Real output ends with '[edit]' then a blank prompt line."""
+    driver.device.in_config = True
+    driver.device.compare_output = (
+        "[edit system login]\n+banner {\n+    pre-login x\n+}\n[edit]\n\n")
+    assert driver.compare_config() == (
+        "[edit system login]\n+banner {\n+    pre-login x\n+}\n")
+
+
 def test_rollback_returns_to_operational_mode(driver):
     driver.rollback()
     assert driver.device.in_config is False
@@ -79,3 +88,35 @@ def test_load_merge_accepts_bytes_and_str(driver):
 def test_load_replace_accepts_bytes(driver):
     driver.load_replace_candidate(config=b"system {\n}\n")
     assert driver._scp_client.sent == "system {\n}\n"
+
+
+def test_get_config_in_config_mode_keeps_pending_changes(driver):
+    """Pending changes survive get_config, and candidate reflects them."""
+    driver.device.in_config = True
+    replies = {
+        "cli-shell-api showCfg --show-active-only": "system {\n    host-name old\n}\n",
+        "cat /config/config.boot": "system {\n    host-name old\n}\n",
+        "cli-shell-api showCfg --show-working-only":
+            "system {\n    host-name new\n}\n[edit]\n",
+    }
+    driver.device.send_command = lambda cmd, **kw: replies[cmd]
+
+    configs = driver.get_config()
+
+    assert configs["running"] == "system {\n    host-name old\n}\n"
+    assert configs["startup"] == "system {\n    host-name old\n}\n"
+    assert configs["candidate"] == "system {\n    host-name new\n}\n"
+    assert driver.device.in_config is True
+
+
+def test_get_config_outside_config_mode_candidate_is_running(driver):
+    driver.device.send_command = lambda cmd, **kw: {
+        "cli-shell-api showCfg --show-active-only": "system {\n}\n"}[cmd]
+    configs = driver.get_config(retrieve="candidate")
+    assert configs == {"running": "", "startup": "", "candidate": "system {\n}\n"}
+    assert driver.device.in_config is False
+
+
+def test_get_config_rejects_non_text_format(driver):
+    with pytest.raises(NotImplementedError):
+        driver.get_config(format="json")
