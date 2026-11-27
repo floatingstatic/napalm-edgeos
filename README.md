@@ -59,9 +59,9 @@ EdgeOS has no native HTTP API or NETCONF capability.
 We are using Netmiko for ssh connections and scp file transfers.
 Having Netmiko installed in your working box is a prerequisite.
 
-EdgeOS in version 1.10.x (tested 1.10.3)
+EdgeOS in version 1.10.x (tested 1.10.3) and 3.0.1 (EdgeRouter X SFP, partially tested)
 
-napalm==2.*
+napalm>=3.0
 paramiko
 netmiko>=3.3.2
 vyattaconfparser

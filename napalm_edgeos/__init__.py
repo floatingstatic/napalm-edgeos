@@ -13,12 +13,13 @@
 # the License.
 
 """napalm_edgeos package."""
+from importlib.metadata import PackageNotFoundError, version
+
 from napalm_edgeos.edgeos import EdgeOSDriver
-import pkg_resources
 
 try:
-    __version__ = pkg_resources.get_distribution('napalm-edgeos').version
-except pkg_resources.DistributionNotFound:
+    __version__ = version('napalm-edgeos')
+except PackageNotFoundError:
     __version__ = "Not installed"
 
 __all__ = ('EdgeOSDriver',)

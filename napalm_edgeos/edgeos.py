@@ -127,8 +127,8 @@ class EdgeOSDriver(NetworkDriver):
             raise ReplaceConfigException('filename or config param must be provided.')
 
         if filename is None:
-            temp_file = tempfile.NamedTemporaryFile()
-            temp_file.write(config)
+            temp_file = tempfile.NamedTemporaryFile(mode='w+')
+            temp_file.write(self._to_text(config))
             temp_file.flush()
             cfg_filename = temp_file.name
         else:
@@ -166,8 +166,8 @@ class EdgeOSDriver(NetworkDriver):
             raise MergeConfigException('filename or config param must be provided.')
 
         if filename is None:
-            temp_file = tempfile.NamedTemporaryFile()
-            temp_file.write(config)
+            temp_file = tempfile.NamedTemporaryFile(mode='w+')
+            temp_file.write(self._to_text(config))
             temp_file.flush()
             cfg_filename = temp_file.name
         else:
@@ -191,11 +191,35 @@ class EdgeOSDriver(NetworkDriver):
             raise MergeConfigException("config file is not found")
 
 
-    def discard_config(self):
+    @staticmethod
+    def _to_text(config):
+        """Accept str or bytes for candidate configs."""
+        if isinstance(config, bytes):
+            return config.decode('utf-8')
+        return config
+
+    def _return_to_operational_mode(self):
+        """
+        Leave configure mode, dropping any uncommitted changes if the plain
+        exit is refused. Getters run operational commands and misparse their
+        output (a trailing '[edit]') if the session is left in configure mode.
+        """
+        if not self.device.check_config_mode():
+            return
         self.device.exit_config_mode()
+        if self.device.check_config_mode():
+            self.device.send_command_timing('exit discard')
+
+    def discard_config(self):
+        self._return_to_operational_mode()
 
     def compare_config(self):
+        # 'compare' needs configure mode; restore the mode we found the
+        # session in so a compare with nothing pending doesn't strand it there.
+        was_in_config_mode = self.device.check_config_mode()
         output_compare = self.device.send_config_set(['compare'])
+        if not was_in_config_mode:
+            self._return_to_operational_mode()
         match = re.findall("No changes between working and active configurations",
                            output_compare)
         if match:
@@ -227,10 +251,12 @@ class EdgeOSDriver(NetworkDriver):
             output_loadcmd = self.device.send_config_set(['load '+filename])
             match = re.findall("Load complete.", output_loadcmd)
             if not match:
+                self._return_to_operational_mode()
                 raise ReplaceConfigException("Failed rollback config: "
                                              + output_loadcmd)
             else:
                 self.device.send_config_set(['commit', 'save'])
+                self._return_to_operational_mode()
 
     def get_environment(self):
         """
@@ -239,16 +265,10 @@ class EdgeOSDriver(NetworkDriver):
         r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa
         0  0      0  61404 139624 139360    0    0     0     0    9   14  0  0 100  0
         """
-        output_cpu_list = list()
-        output_cpu = self.device.send_command("vmstat")
-        output_cpu = str(output_cpu)
-        output_cpu_list = output_cpu.split("\n")
-        if len(output_cpu_list[-1]) > 0:
-            output_cpu_list = output_cpu_list[-1]
-        else:
-            output_cpu_list = output_cpu_list[-2]
-        output_cpu_idle = output_cpu_list.split()[-2]
-        cpu = 100 - int(output_cpu_idle)
+        # A bare 'vmstat' reports the average since boot; the second sample of
+        # 'vmstat 1 2' is the current one.
+        output_cpu = str(self.device.send_command("vmstat 1 2"))
+        cpu = 100 - self._parse_vmstat_idle(output_cpu)
 
         """
         'free' output:
@@ -293,6 +313,38 @@ class EdgeOSDriver(NetworkDriver):
 
         return environment
 
+    @staticmethod
+    def _parse_vmstat_idle(output):
+        """
+        Return the idle CPU percentage from the last line of vmstat output,
+        locating the 'id' column from the header. Newer procps appends an
+        'st' column, so the idle column is not always second from the end.
+        """
+        lines = [line for line in output.splitlines() if line.strip()]
+        header = None
+        for line in lines:
+            if line.split()[:1] == ["r"]:
+                header = line.split()
+        if header is None or "id" not in header:
+            raise CommandErrorException("Unexpected vmstat output: " + output)
+        return int(lines[-1].split()[header.index("id")])
+
+    @staticmethod
+    def _parse_interface_detail(output):
+        """
+        Parse 'show interfaces detail' into {name: {'mtu': int, 'mac': str}}.
+        Names are returned without the '@parent' suffix.
+
+        eth1@itf0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue ...
+            link/ether 18:e8:29:2a:e4:bd brd ff:ff:ff:ff:ff:ff
+        """
+        pattern = (r"(?ms)^(?P<name>[^\s:@]+)(?:@\S+)?: <[^>]*> mtu (?P<mtu>\d+)"
+                   r"(?:(?!\n\S).)*?link/\w+ (?P<mac>[0-9a-fA-F:]+)")
+        return {
+            m.group("name"): {"mtu": int(m.group("mtu")), "mac": m.group("mac")}
+            for m in re.finditer(pattern, output)
+        }
+
     def get_interfaces(self):
         """
         "show interfaces" output example:
@@ -321,7 +373,31 @@ class EdgeOSDriver(NetworkDriver):
         # Convert the configuration to dictionary
         config = vyattaconfparser.parse_conf(output_conf)
 
+        # MTU and MAC come from the kernel's view of each interface; the
+        # configuration rarely carries them (no hw-id on EdgeOS 3.x).
+        iface_detail = self._parse_interface_detail(
+            self.device.send_command("show interfaces detail"))
+
         iface_dict = dict()
+
+        def add_interface(name, details):
+            if name not in iface_state:
+                return
+            description = details.get("description", "")
+            speed = details.get("speed", "0")
+            if speed == "auto":
+                speed = 0
+            kernel = iface_detail.get(name, {})
+            iface_dict[name] = {
+                "is_up": iface_state[name]["Link"] == "u",
+                "is_enabled": iface_state[name]["State"] == "u",
+                "description": description,
+                "last_flapped": float(-1),
+                "mtu": kernel.get("mtu", -1),
+                "speed": int(speed),
+                "mac_address": kernel.get(
+                    "mac", details.get("hw-id", "00:00:00:00:00:00")),
+            }
 
         for iface_type in config["interfaces"]:
 
@@ -329,26 +405,15 @@ class EdgeOSDriver(NetworkDriver):
 
             for iface_name in ifaces_detail:
                 details = ifaces_detail[iface_name]
-                description = details.get("description", "")
-                speed = details.get("speed", "0")
-                if speed == "auto":
-                    speed = 0
-                hw_id = details.get("hw-id", "00:00:00:00:00:00")
+                add_interface(iface_name, details)
 
-                is_up = (iface_state[iface_name]["Link"] == "u")
-                is_enabled = (iface_state[iface_name]["State"] == "u")
-
-                iface_dict.update({
-                  iface_name: {
-                    "is_up": bool(is_up),
-                    "is_enabled": bool(is_enabled),
-                    "description": description,
-                    "last_flapped": float(-1),
-                    "mtu": -1,
-                    "speed": int(speed),
-                    "mac_address": hw_id,
-                  }
-                })
+                # VLAN subinterfaces ("vif") are nested in the parent's
+                # config but listed as "<parent>.<vid>" by 'show interfaces'.
+                vifs = details.get("vif", {})
+                if isinstance(vifs, dict):
+                    for vid, vif_details in vifs.items():
+                        if isinstance(vif_details, dict):
+                            add_interface("%s.%s" % (iface_name, vid), vif_details)
 
         return iface_dict
 
@@ -492,7 +557,7 @@ class EdgeOSDriver(NetworkDriver):
         bgp_neighbor_data["global"]["peers"] = {}
 
         # delete the header and empty element
-        bgp_info = [i.strip() for i in output[6:-4] if i is not ""]
+        bgp_info = [i.strip() for i in output[6:-4] if i]
 
         for i in bgp_info:
             if len(i) > 0:
@@ -629,7 +694,9 @@ class EdgeOSDriver(NetworkDriver):
           32776498     279273          0          0          0          0
         """
         output = self.device.send_command("show interfaces detail")
-        interfaces = re.findall(r"(\S+): <.*", output)
+        # Names look like 'eth1@itf0' on switch-backed ports; drop '@parent'.
+        interfaces = [name.split("@")[0]
+                      for name in re.findall(r"(\S+): <.*", output)]
         # count = re.findall("(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+", output)
         count = re.findall(r"(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", output)
         counters = dict()
