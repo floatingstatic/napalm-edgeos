@@ -31,6 +31,50 @@ Configuration support matrix
 
 
 
+Getters support matrix
+----------------------
+
+| Getter                        | EdgeOS |
+| ----------------------------- | :----: |
+| **get_arp_table**             | ✅ [^1] |
+| **get_bgp_config**            | ❌      |
+| **get_bgp_neighbors**         | ✅ [^2] |
+| **get_bgp_neighbors_detail**  | ❌      |
+| **get_config**                | ✅ [^3] |
+| **get_environment**           | ✅      |
+| **get_facts**                 | ✅      |
+| **get_firewall_policies**     | ❌      |
+| **get_interfaces**            | ✅      |
+| **get_interfaces_counters**   | ✅      |
+| **get_interfaces_ip**         | ✅      |
+| **get_ipv6_neighbors_table**  | ❌      |
+| **get_lldp_neighbors**        | ✅ [^4] |
+| **get_lldp_neighbors_detail** | ❌      |
+| **get_mac_address_table**     | ❌      |
+| **get_network_instances**     | ❌      |
+| **get_ntp_peers**             | ✅      |
+| **get_ntp_servers**           | ❌      |
+| **get_ntp_stats**             | ✅      |
+| **get_optics**                | ❌      |
+| **get_probes_config**         | ❌      |
+| **get_probes_results**        | ❌      |
+| **get_route_to**              | ❌      |
+| **get_snmp_information**      | ✅      |
+| **get_users**                 | ✅      |
+| **get_vlans**                 | ❌      |
+| **is_alive**                  | ✅      |
+| **ping**                      | ✅ [^5] |
+| **traceroute**                | ❌      |
+| **cli**                       | ❌      |
+
+[^1]: The `vrf` argument is not supported.
+[^2]: `description`, `sent_prefixes` and `received_prefixes` are not populated.
+[^3]: Only `format="text"` is supported.
+[^4]: Only one neighbor per port is returned.
+[^5]: A single destination per call; the `vrf` argument is ignored.
+
+
+
 Optional arguments
 ------------------
 
