@@ -120,3 +120,29 @@ def test_get_config_outside_config_mode_candidate_is_running(driver):
 def test_get_config_rejects_non_text_format(driver):
     with pytest.raises(NotImplementedError):
         driver.get_config(format="json")
+
+
+def test_discard_sends_discard_then_leaves_config_mode(driver):
+    driver.device.in_config = True
+    driver.discard_config()
+    assert driver.device.sent == ["discard"]
+    assert driver.device.in_config is False
+
+
+def test_discard_outside_config_mode_sends_nothing(driver):
+    driver.discard_config()
+    assert driver.device.sent == []
+    assert driver.device.in_config is False
+
+
+def test_return_to_operational_falls_back_when_exit_raises(driver):
+    """netmiko raises if a plain 'exit' leaves it in configure mode."""
+    def refuse_exit():
+        raise ValueError("Failed to exit configuration mode")
+    driver.device.exit_config_mode = refuse_exit
+    driver.device.in_config = True
+
+    driver.discard_config()
+
+    assert driver.device.sent == ["discard", "exit discard"]
+    assert driver.device.in_config is False

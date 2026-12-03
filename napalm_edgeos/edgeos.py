@@ -216,11 +216,22 @@ class EdgeOSDriver(NetworkDriver):
         """
         if not self.device.check_config_mode():
             return
-        self.device.exit_config_mode()
+        try:
+            self.device.exit_config_mode()
+        except ValueError:
+            # netmiko raises when it is still in configure mode after 'exit'
+            # (e.g. it did not recognise the "configuration modified" reply).
+            pass
         if self.device.check_config_mode():
             self.device.send_command_timing('exit discard')
 
     def discard_config(self):
+        """
+        Drop uncommitted changes. They live in this SSH session's configure
+        mode, so outside configure mode there is nothing to discard.
+        """
+        if self.device.check_config_mode():
+            self.device.send_config_set(['discard'])
         self._return_to_operational_mode()
 
     def compare_config(self):
